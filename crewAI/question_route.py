@@ -58,6 +58,11 @@ _PLATFORM_WORDS = re.compile(
     re.IGNORECASE,
 )
 _MATERIAL_GLUE = re.compile(r"\b(?:chất liệu|chat lieu|làm từ|lam tu|làm bằng|lam bang)\s+", re.IGNORECASE)
+_ASK_GLUE = re.compile(
+    r"\b(?:tìm\s+kiếm|tim\s+kiem|chủng\s+loại|chung\s+loai|"
+    r"bán\s+chạy\s+nhất|ban\s+chay\s+nhat|bán\s+chạy|ban\s+chay)\b",
+    re.IGNORECASE,
+)
 _LEADING = re.compile(
     r"^(?:hãy|xin|nhờ|giúp)?\s*(?:so sánh|so|đánh giá|review|top|xếp hạng|"
     r"làm báo cáo|báo cáo đầy đủ|báo cáo chi tiết|báo cáo đủ ba sàn|báo cáo)\s*",
@@ -100,12 +105,22 @@ def _platforms(text: str) -> List[str]:
     return floors
 
 
+def _collapse_repeats(name: str) -> str:
+    words: List[str] = []
+    for word in _space(name).split(" "):
+        if words and _fold(words[-1]) == _fold(word):
+            continue
+        words.append(word)
+    return " ".join(words)
+
+
 def _clean_name(text: str, when: Dict[str, Any]) -> str:
     name = _LEADING.sub("", _space(text))
     name = _PLATFORM_WORDS.sub(" ", name)
+    name = _ASK_GLUE.sub(" ", name)
     name = _FILLER.sub(" ", name)
     name = strip_when(name, when)
-    name = _space(name).strip(" .,;:?!-")
+    name = _collapse_repeats(_space(name).strip(" .,;:?!-"))
     dangling = re.sub(r"\s+sàn$", "", name, flags=re.IGNORECASE).strip()
     if dangling and dangling != name and _fold(dangling) in _fold(text):
         name = dangling
@@ -279,18 +294,28 @@ _PLATFORM_ALIAS = {
 }
 
 
+_ECHO_JUNK = re.compile(
+    r"doanh\s*số|doanh\s*thu|như\s*nào|như\s*thế\s*nào|thương\s*mại\s*điện\s*tử|"
+    r"thuong\s*mai\s*dien\s*tu|các\s*sàn|cac\s*san|cả\s*3\s*sàn|ca\s*3\s*san|cả\s*ba\s*sàn",
+    re.IGNORECASE,
+)
+_SHOPPER_EXTRA = {"dung", "khan"}
+
+
 def _codex_prompt(raw: str) -> str:
     return (
-        "Đọc một câu hỏi thị trường thương mại điện tử Việt Nam. "
+        "Dưới đây là NGUYÊN CÂU hỏi, chưa cắt. Hãy đọc cả câu rồi chọn từ khóa "
+        "người mua gõ vào ô tìm của sàn. Đừng trả lại cả câu.\n"
+        f"Câu nguyên văn: {raw}\n"
         "Trả về đúng một JSON, không markdown, không giải thích.\n"
-        f"Câu: {raw}\n"
         "Luật:\n"
         "- intent chỉ được một trong: market_keyword, market_category, top_products, "
         "product_eval, compare, full_report, clarify.\n"
-        "- names là từ khóa gõ lên ô tìm của sàn, không phải cả câu. "
-        "Bỏ doanh số, bán, như nào, nhé, thương mại điện tử, cả 3 sàn, các sàn. "
-        "“chất liệu”, “làm bằng” chỉ là cách nói nguyên liệu: lược chất liệu ngà thành lược ngà.\n"
-        "- Mỗi chữ trong names phải có trong câu. Không bịa thêm. Sàn gỗ giữ chữ sàn.\n"
+        "- names là từ khóa tìm kiếm, một hoặc hai tên hàng. "
+        "Bỏ lời hỏi, tên sàn, thương mại điện tử, mốc thời gian. "
+        "“chất liệu” hay “làm bằng” chỉ là cách nói nguyên liệu, không đưa vào từ khóa. "
+        "Chữ lạc giữa tên hàng thì bỏ. Được thêm “đựng” hoặc “khăn” khi đó mới là tên hàng người ta tìm. "
+        "Không được đổi sang một sản phẩm khác. “sàn gỗ” là tên hàng, giữ chữ sàn.\n"
         "- platforms: shopee luôn có khi đi đo. Thêm lazada khi câu nói Lazada hoặc Sàn Xanh. "
         "Thêm tiktok_shop khi câu nói TikTok hoặc Sàn Đen. "
         "Các sàn, mọi sàn, ba sàn, tất cả sàn, đa sàn nghĩa là cả ba. Không nhắc thì chỉ shopee.\n"
@@ -299,11 +324,20 @@ def _codex_prompt(raw: str) -> str:
         "Tháng và dịp không nằm trong names.\n"
         "- category là tên ngành nếu intent là market_category, không thì chuỗi rỗng.\n"
         "- clarify là câu hỏi lại nếu thiếu tên hàng, không thì chuỗi rỗng.\n"
-        "Ví dụ câu “doanh số bán lược chất liệu ngà trên cả 3 sàn thương mại điện tử nhé” "
-        'trả về {"intent":"market_keyword","names":["lược ngà"],'
+        "Ví dụ, đừng chép ví dụ sang một câu khác. "
+        "“doanh số bán lược chất liệu ngà trên cả 3 sàn thương mại điện tử nhé” "
+        '-> {"intent":"market_keyword","names":["lược ngà"],'
         '"platforms":["shopee","lazada","tiktok_shop"],'
-        '"when":{"kind":"","id":"","label":""},'
-        '"category":"","clarify":""}'
+        '"when":{"kind":"","id":"","label":""},"category":"","clarify":""}. '
+        "“hộp gỗ thịt giấy ăn trên ba sàn” "
+        '-> {"intent":"market_keyword","names":["hộp đựng giấy ăn gỗ"],'
+        '"platforms":["shopee","lazada","tiktok_shop"],'
+        '"when":{"kind":"","id":"","label":""},"category":"","clarify":""}. '
+        "“tìm chủng loại đèn trang trí Noel bán chạy nhất trên sàn shopee” "
+        '-> {"intent":"top_products","names":["đèn trang trí Noel"],'
+        '"platforms":["shopee"],'
+        '"when":{"kind":"occasion","id":"christmas","label":"Noel"},'
+        '"category":"","clarify":""}.'
     )
 
 
@@ -336,22 +370,33 @@ def _when_from_model(raw: str, data: Dict[str, Any], fallback_when: Dict[str, An
     return dict(fallback_when)
 
 
-def _words_in_order(name: str, raw: str) -> bool:
-    """Each kept word must occur in the question, in the same order. Gaps are allowed."""
+def _keyword_from_model(name: str, raw: str) -> str:
+    """Keep the keyword Codex chose. Reject an echo of the question or a different product."""
+    chosen = _space(name).strip(" .,;:?!-\"'")
+    if len(chosen) < 2 or _fold(chosen) == _fold(raw):
+        return ""
+    haystack = f"{chosen.lower()} {_fold(chosen)}"
+    if _ECHO_JUNK.search(haystack):
+        return ""
     folded_raw = _fold(raw)
-    cursor = 0
-    words = [word for word in _fold(name).split() if word]
-    if not words:
-        return False
+    words = [word for word in _fold(chosen).split() if word]
+    shared = 0
+    missing = 0
     for word in words:
-        match = re.search(rf"\b{re.escape(word)}\b", folded_raw[cursor:])
-        if match is None:
-            return False
-        cursor += match.end()
-    return True
+        if word in _SHOPPER_EXTRA:
+            continue
+        if re.search(rf"\b{re.escape(word)}\b", folded_raw):
+            shared += 1
+        else:
+            missing += 1
+    judged = shared + missing
+    if judged == 0 or shared == 0 or missing > judged / 2:
+        return ""
+    return chosen[:80]
 
 
 def _names_from_model(raw: str, data: Dict[str, Any], when: Dict[str, Any]) -> List[str]:
+    del when
     found: List[str] = []
     values = data.get("names")
     if isinstance(values, str):
@@ -359,9 +404,9 @@ def _names_from_model(raw: str, data: Dict[str, Any], when: Dict[str, Any]) -> L
     if not isinstance(values, list):
         return found
     for item in values:
-        cleaned = _clean_name(str(item), when)
-        if cleaned and _words_in_order(cleaned, raw) and cleaned not in found:
-            found.append(cleaned)
+        chosen = _keyword_from_model(str(item), raw)
+        if chosen and chosen not in found:
+            found.append(chosen)
     return found[:4]
 
 

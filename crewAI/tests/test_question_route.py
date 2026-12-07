@@ -183,6 +183,61 @@ class TestQuestionRoute(unittest.TestCase):
         self.assertEqual(tightened["names"], ["lược ngà"])
         self.assertEqual(tightened["platforms"], ["shopee", "lazada", "tiktok_shop"])
 
+    def test_codex_reads_the_whole_sentence_and_keeps_its_keyword(self) -> None:
+        sentence = (
+            "Hãy kiểm tra cho tôi xem hộp gỗ thịt giấy ăn có doanh số bán bao nhiêu "
+            "trong tuần vừa qua trên ba sàn thương mại điện tử của Việt Nam đó là shopee Tik Tok và Lazada"
+        )
+        seen: dict[str, str] = {}
+
+        def reader(prompt: str) -> dict:
+            seen["prompt"] = prompt
+            return {
+                "ok": True,
+                "data": {
+                    "intent": "market_keyword",
+                    "names": ["hộp đựng giấy ăn gỗ"],
+                    "platforms": ["shopee", "lazada", "tiktok_shop"],
+                    "when": {"kind": "", "id": "", "label": ""},
+                    "category": "",
+                    "clarify": "",
+                },
+            }
+
+        route = route_question_codex(sentence, runner=reader)
+        self.assertIn(sentence, seen["prompt"])
+        self.assertNotIn("hộp gỗ giấy ăn", seen["prompt"].split("Câu nguyên văn:", 1)[0])
+        self.assertEqual(route["reader"], "codex")
+        self.assertEqual(route["names"], ["hộp đựng giấy ăn gỗ"])
+        self.assertEqual(route["platforms"], ["shopee", "lazada", "tiktok_shop"])
+        self.assertEqual(search_query(route["names"][0], route["when"]), "hộp đựng giấy ăn gỗ")
+
+    def test_best_selling_christmas_lights_keep_the_lamp(self) -> None:
+        sentence = (
+            "Hãy tìm kiếm cho tôi chủng loại đèn trang trí Noel Noel bán chạy nhất "
+            "trên sàn shopee về doanh thu"
+        )
+        route = route_question(sentence)
+        self.assertEqual(route["intent"], "top_products")
+        self.assertEqual(route["names"], ["đèn trang trí Noel"])
+        self.assertEqual(route["platforms"], ["shopee"])
+        self.assertEqual(route["when"]["id"], "christmas")
+        self.assertEqual(search_query(route["names"][0], route["when"]), "đèn trang trí Noel")
+
+        def wrong_product(_prompt: str) -> dict:
+            return {
+                "ok": True,
+                "data": {
+                    "intent": "market_keyword",
+                    "names": ["Tìm sản phẩm hot trend nùa Noel Trung Quốc"],
+                    "platforms": ["shopee", "lazada", "tiktok_shop"],
+                },
+            }
+
+        kept = route_question_codex(sentence, runner=wrong_product)
+        self.assertEqual(kept["names"], ["đèn trang trí Noel"])
+        self.assertEqual(kept["platforms"], ["shopee"])
+
     def test_eval_on_a_season_still_asks_which_product(self) -> None:
         route = route_question("Đánh giá dịp Tết")
         self.assertEqual(route["intent"], "clarify")
